@@ -337,6 +337,7 @@ def create_temp_bam_with_clipped_reads(in_bam: str, regions: List[tuple] = None)
         with tempfile.NamedTemporaryFile(mode="w") as region_file:
             for chrom,start,end in regions:
                 region_file.write(f"{chrom}\t{start}\t{end}\n")
+            region_file.flush()
 
             command = f"samtools view -u -e 'sclen>0 && mapq>0' -L {region_file.name} {in_bam} > {out_bam}"
             run_cmd(command, desc="Creating temporary BAM with clipped reads in specified regions")
@@ -443,7 +444,6 @@ def cli():
     # Map reads once for all IS elements (whole genome)
     logging.info("Mapping reads to IS sequences...")
     is_overlapping_reads_by_is = get_is_overlapping_reads(clipped_bam, args.seq,  cores=args.threads, min_seed_len=args.min_seed, min_aln_score=args.min_score)
-    
     
     # Process each IS element with its specific reads
     for is_name in is_names:
