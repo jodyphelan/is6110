@@ -2,7 +2,7 @@
 Code to perform IS6110 variant calling
 """
 
-__version__ = "0.5.2"
+__version__ = "0.5.3"
 
 
 import argparse
@@ -334,7 +334,7 @@ def create_temp_bam_with_clipped_reads(in_bam: str, regions: List[tuple] = None)
         command = f"samtools view -u -e 'sclen>0 && mapq>0' {in_bam} > {out_bam}"
         run_cmd(command, desc="Creating temporary BAM with clipped reads")
     else:
-        with tempfile.NamedTemporaryFile() as region_file:
+        with tempfile.NamedTemporaryFile(mode="w") as region_file:
             for chrom,start,end in regions:
                 region_file.write(f"{chrom}\t{start}\t{end}\n")
 
