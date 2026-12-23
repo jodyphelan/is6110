@@ -8,7 +8,7 @@ __version__ = "0.5.3"
 import argparse
 import shutil
 import pysam
-from collections import Counter
+from collections import Counter, defaultdict
 import subprocess as sp
 from typing import List, Tuple
 import tempfile
@@ -170,6 +170,9 @@ def get_is_overlapping_reads(
 
     run_cmd(f'samtools fastq {bam_file} | bwa mem -k {min_seed_len} -T {min_aln_score} -t {cores} {seq} - | samtools sort -o {TMPDIR}/temp.bam -')
     run_cmd(f'samtools index {TMPDIR}/temp.bam')
+    # shutil.copy(f'{TMPDIR}/temp.bam','temp.bam')
+    # shutil.copy(f'{TMPDIR}/temp.bam.bai','temp.bam.bai')
+    # shutil.copy(f'{seq}','temp.fasta')
     bam = pysam.AlignmentFile(f'{TMPDIR}/temp.bam', "rb")
     for read in bam:
         if not read.is_unmapped:
@@ -181,9 +184,7 @@ def get_is_overlapping_reads(
 
 def get_most_common_positions(bam_file: str, region: str, read_names: List[str], min_depth: int = 10) -> List[int]:
     bam = pysam.AlignmentFile(bam_file)
-    positions = []
-    
-    chrom = region.split(':')[0]
+    reads_by_clipped_position = defaultdict(list)
     start,end = region.split(':')[1].split('-')
     start = int(start)
     end = int(end)
@@ -194,25 +195,19 @@ def get_most_common_positions(bam_file: str, region: str, read_names: List[str],
                 continue
             if 'S' in read.cigarstring:
                 if re.search(r'^[0-9]+S', read.cigarstring):
-                    positions.append(('L',read.reference_start))
+                    reads_by_clipped_position[('L',read.reference_start)].append(read.query_name)
                 elif re.search(r'[0-9]+S$', read.cigarstring):
-                    positions.append(('R',read.reference_end))
+                    reads_by_clipped_position[('R',read.reference_end)].append(read.query_name)
+
                 else:
                     pass
 
 
     # Filter positions based on minimum depth
-    position_counts = Counter(positions)
-    logging.debug(f"Position counts: {position_counts}")
-    positions = sorted(
-        [pos for pos, count in position_counts.items() if count >= min_depth]
-        , key=lambda x: x[1]
-    )
+    reads_by_clipped_position = {k:v for k,v in reads_by_clipped_position.items() if len(v) >= min_depth}
+    return reads_by_clipped_position
 
-    
-    return positions
-
-def get_AD(bam_file: str, chrom: str, start: int, end: int = None):
+def get_AD(bam_file: str, chrom: str, start: int, end: int, is_reads: list):
     """
     Get the reads overlapping with the specified region in the BAM file.
     """
@@ -222,15 +217,14 @@ def get_AD(bam_file: str, chrom: str, start: int, end: int = None):
 
     bam = pysam.AlignmentFile(bam_file)
     covering_reads = []
-    clipped_reads = []
 
     logging.debug(f"Fetching reads from {chrom}:{start}-{end}")
     for read in bam.fetch(chrom, start-1, end):
         # if read is soft clipped 
         if read.cigarstring and 'H' in read.cigarstring:
             continue
-        elif read.cigarstring and 'S' in read.cigarstring:
-            clipped_reads.append(read)
+        elif read.query_name in is_reads:
+            continue
         else:
             # check if read spans the region
             if read.reference_end is None or read.reference_start is None:
@@ -243,7 +237,7 @@ def get_AD(bam_file: str, chrom: str, start: int, end: int = None):
 
     
 
-    return (len(covering_reads), len(clipped_reads))
+    return (len(covering_reads), len(is_reads))
 
 def get_insertion_position(position_counts: Tuple[int,int]):
     """
@@ -454,15 +448,28 @@ def cli():
             
         is_overlapping_reads = is_overlapping_reads_by_is[is_name]
         logging.info(f"Found {len(is_overlapping_reads)} reads mapping to {is_name}")
-        positions = get_most_common_positions(clipped_bam, f'{ref_seqname}:1-{ref.get_reference_length(ref_seqname)}', is_overlapping_reads, min_depth=args.min_depth)
-        logging.debug(f"Positions for {is_name}: {positions}")
+        positions_dict = get_most_common_positions(clipped_bam, f'{ref_seqname}:1-{ref.get_reference_length(ref_seqname)}', is_overlapping_reads, min_depth=args.min_depth)
+        logging.debug(f"Reads for {is_name}: { positions_dict }")
+        logging.debug(f"Positions for {is_name}: { {k:len(v) for k,v in positions_dict.items()} }")
 
-        clustered_positions = cluster_positions(positions, min_distance=args.clipping_gap)
+        clustered_positions = cluster_positions(list(positions_dict), min_distance=args.clipping_gap)
         logging.debug(f"Clustered Positions for {is_name}: {clustered_positions}")
 
-        if len(clustered_positions)>0:
-            for start,end in clustered_positions:      
-                AD = get_AD(clipped_bam, ref_seqname, start, end)
+        reads_by_insertion = {}
+        for start,end in clustered_positions:
+            if ('L', start) in positions_dict and ('R',end) in positions_dict:
+                left_reads = positions_dict[('L',start)]
+                right_reads = positions_dict[('R',end)]
+            elif ('L', end) in positions_dict and ('R',start) in positions_dict:
+                left_reads = positions_dict[('L',end)]
+                right_reads = positions_dict[('R',start)]
+            else:
+                continue
+            reads_by_insertion[(start,end)] = left_reads+right_reads
+
+        if len(reads_by_insertion)>0:
+            for start,end in reads_by_insertion:      
+                AD = get_AD(args.bam, ref_seqname, start, end, reads_by_insertion[(start,end)])
                 insertion_positions.add((ref_seqname,start,AD,is_name))
     
     insertion_positions = sorted(insertion_positions, key=lambda x: x[1])
